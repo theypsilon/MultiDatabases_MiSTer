@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Opt-in IMSAI prototype database; only reviewed MiSTer packages are eligible."""
+"""Opt-in IMSAI 8080 database; only reviewed MiSTer packages are eligible."""
 from __future__ import annotations
 
 import hashlib
@@ -16,13 +16,10 @@ from db_helpers import (build_selective_archive_database, generation_timestamp,
 
 FOLDER = 'imsai8080'
 UPSTREAM = 'toby01019/IMSAI8080-MiSTer'
-# Deliberate prerelease exception: this is an explicitly enabled prototype,
-# not a claim of acceptance into MiSTer-devel or the default distribution.
-REVIEWED_PRERELEASES = {'mister-downloader-20261028', 'mister-downloader-20261028-games'}
 # Reviewed legacy packages depend on a pre-existing manual installation and are
 # not standalone update-channel payloads. Never select them as a fallback.
 LEGACY_UPDATE_TAGS = {'prototype-20261001', 'prototype-20261023-frontpanel'}
-TAG = re.compile(r'mister-downloader-(\d{8})(-games)?')
+TAG = re.compile(r'mister-downloader-(\d{8})(-games)')
 CORE = '_Computer/IMSAI8080_Downloader.rbf'
 LAUNCHER = '_Computer/IMSAI8080 - Terminal (Updater).mgl'
 DEMO = 'games/IMSAI8080/Examples/terminal-demo.bin'
@@ -33,22 +30,26 @@ REQUIRED = {CORE, LAUNCHER, DEMO, DOCS + 'README.txt',
 
 
 PROGRAMS = {
+    'Switch test': ('switch-mirror.bin', '0'),
+    'Complement test': ('switch-complement.bin', '0'),
+}
+OPTIONAL = {
     'Super Star Trek': ('superstartrek-basic40.bin', '0'),
     'BASIC 4.0': ('basic8k40-mister.bin', '0'),
     'Tiny BASIC': ('tinybasic-v3-mister.bin', '0'),
     'Kill the Lights': ('kill-the-lights.bin', '1'),
-    'Switch test': ('switch-mirror.bin', '0'),
-    'Complement test': ('switch-complement.bin', '0'),
 }
-GAME_DOCS = {'SUPER_STAR_TREK.md', 'KILL_THE_LIGHTS.md', 'TINY_BASIC.md',
-    'SOURCES_AND_LICENSING.md', 'SUPER-STAR-TREK-LICENSE.txt', 'TREKHISTORY.txt',
-    'basic40-source.json', 'superstartrek.bas', 'images/super-star-trek-srs.png',
-    'images/super-star-trek-lrs.png'}
+OPTIONAL_LAUNCHERS = {
+    DOCS + f'Optional/IMSAI8080 - {title} (Updater).mgl':
+    ('games/IMSAI8080/Programs/' + filename, index)
+    for title, (filename, index) in OPTIONAL.items()}
+GAME_DOCS = {'TREKHISTORY.txt', 'SUPER-STAR-TREK-LICENSE.txt', 'superstartrek.bas',
+             'prepare-basic.py', 'KILL_THE_LIGHTS.md'}
 GAME_LAUNCHERS = {
     f'_Computer/IMSAI8080 - {title} (Updater).mgl':
     ('games/IMSAI8080/Programs/' + filename, index)
     for title, (filename, index) in PROGRAMS.items()}
-GAME_REQUIRED = REQUIRED | set(GAME_LAUNCHERS) | {
+GAME_REQUIRED = REQUIRED | set(OPTIONAL_LAUNCHERS) | set(GAME_LAUNCHERS) | {
     program for program, _ in GAME_LAUNCHERS.values()} | {DOCS + p for p in GAME_DOCS}
 
 
@@ -59,8 +60,10 @@ def select_release(releases):
         match = TAG.fullmatch(tag)
         if release.get('draft'):
             continue
-        if release.get('prerelease') and tag not in REVIEWED_PRERELEASES:
+        if release.get('prerelease'):
             continue
+        if re.fullmatch(r'mister-downloader-\d{8}', tag):
+            continue  # Historical terminal-only channel.
         if not match:
             payloads = [str(a.get('name', '')).lower() for a in release.get('assets', [])]
             has_mister = any(n.endswith('.rbf') or
@@ -74,7 +77,7 @@ def select_release(releases):
     candidates.sort(key=lambda item: item[0], reverse=True)
     release = candidates[0][1]
     date = release['tag_name'].removeprefix('mister-downloader-')
-    name = f'IMSAI8080-MiSTer-Downloader-{date}.zip'
+    name = f'IMSAI8080-MiSTer-Downloader-{date}-community.zip'
     assets = [a for a in release.get('assets', []) if a.get('name') == name]
     if len(assets) != 1:
         raise RuntimeError(f'Newest eligible release must have exactly one {name}')
@@ -93,7 +96,7 @@ def build_database(asset, data, repository, timestamp):
         raise RuntimeError('Release asset SHA256 mismatch or missing digest')
     members = read_archive_members(data)
     by_path = {m.path: m for m in members}
-    required = GAME_REQUIRED if asset['name'].endswith('-games.zip') else REQUIRED
+    required = GAME_REQUIRED
     expected = {'SD/' + path for path in required} | {'manifest.json'}
     if set(by_path) != expected:
         raise RuntimeError('Unexpected/missing archive files; review package layout')
@@ -101,10 +104,9 @@ def build_database(asset, data, repository, timestamp):
     if len(core) < 1_000_000:
         raise RuntimeError('Invalid/truncated MiSTer core')
     launchers = {LAUNCHER: (DEMO, '0')}
-    if required == GAME_REQUIRED:
-        launchers.update(GAME_LAUNCHERS)
-    for launcher, (program, index) in launchers.items():
-        if not 1 <= len(by_path['SD/' + program].data) <= 65536:
+    launchers.update(GAME_LAUNCHERS)
+    for launcher, (program, index) in (launchers | OPTIONAL_LAUNCHERS).items():
+        if launcher in launchers and not 1 <= len(by_path['SD/' + program].data) <= 65536:
             raise RuntimeError('Program exceeds 8080 memory')
         mgl = ET.fromstring(by_path['SD/' + launcher].data)
         if mgl.tag != 'mistergamedescription' or mgl.findtext('rbf') != CORE[:-4]:
@@ -120,7 +122,7 @@ def build_database(asset, data, repository, timestamp):
         folder=FOLDER, repository=repository, timestamp=timestamp,
         archive_url=asset['browser_download_url'], archive_data=data,
         selected_files=[(path, by_path['SD/' + path]) for path in sorted(required)],
-        description='IMSAI 8080 prototype and included programs',
+        description='IMSAI 8080 and included programs',
         filter_terms=(FOLDER, 'computer'), tag_aliases=((FOLDER, 'imsai'),))
     summary = db['archives']['release']['summary_inline']['files']
     # User-modified examples are deliberately retained, including on updates.
@@ -131,7 +133,7 @@ def build_database(asset, data, repository, timestamp):
 
 
 def main():
-    args = generator_parser(FOLDER, 'Generate the IMSAI 8080 prototype database').parse_args()
+    args = generator_parser(FOLDER, 'Generate the IMSAI 8080 database').parse_args()
     _, asset = select_release(github_releases(UPSTREAM))
     data = http_get_bytes(asset['browser_download_url'])
     database = build_database(asset, data, args.repository, generation_timestamp(args.timestamp))

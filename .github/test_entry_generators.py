@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -16,6 +17,7 @@ import zipfile
 import zlib
 from pathlib import Path
 from types import ModuleType
+from typing import Sequence
 from unittest.mock import call, patch
 
 import db_helpers
@@ -48,12 +50,15 @@ class ThreeSArmMappingTests(unittest.TestCase):
             destination_for("release/MiSTer_3S-ARM"),
         )
         self.assertEqual(
-            "_Other/3S-ARM.rbf",
-            destination_for("release/_Other/3S-ARM.rbf"),
+            "_Other/3S-ARM_20261021.rbf",
+            destination_for("release/_Other/3S-ARM_20261021.rbf"),
         )
+        # A dated core packed at the root of the ZIP lands in _Other all the
+        # same; sole_core then holds whatever name it landed under to the
+        # reviewed shape.
         self.assertEqual(
-            "_Other/3S-ARM.rbf",
-            destination_for("release/3S-ARM.rbf"),
+            "_Other/3S-ARM_20261021.rbf",
+            destination_for("release/3S-ARM_20261021.rbf"),
         )
         self.assertEqual(
             "games/3s-arm/bin/3s-arm",
@@ -67,6 +72,207 @@ class ThreeSArmMappingTests(unittest.TestCase):
             destination_for("release/games/3s-arm/resources/SF33RD.AFS")
         )
         self.assertIsNone(destination_for("release/SF33RD.AFS"))
+        # An undated core at the ZIP root is not a name this entry installs,
+        # so it is not lifted into _Other either: sole_core then reports the
+        # release as shipping no core at all.
+        self.assertIsNone(destination_for("release/3S-ARM.rbf"))
+
+
+class ThreeSArmReleaseTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.generator = load_generator("3s-arm")
+
+    TAG = "v20261119"
+    ASSET_NAME = "3s-mister-arm-2026-11-19.zip"
+    ARCHIVE_URL = (
+        "https://github.com/kimchiman52/3s-mister-arm/releases/download/"
+        f"{TAG}/{ASSET_NAME}"
+    )
+    # The core as upstream dates it since v20261117. Only this datecode may
+    # move (pull request #23), so the tests below vary it and vary nothing else
+    # about the name without being refused.
+    CORE = "_Other/3S-ARM_20261021.rbf"
+
+    def archive(
+        self, *, cores: Sequence[str] | None = None, exclude: str = ""
+    ) -> bytes:
+        """The layout of the release this database installs."""
+        payload = {
+            "MiSTer_3S-ARM": b"\x7fELF launcher",
+            "games/3s-arm/bin/3s-arm": b"\x7fELF game",
+            "games/3s-arm/lib/libSDL3.so.0": b"sdl",
+            "games/3s-arm/lib/libminiupnpc.so.17": b"upnp",
+            "games/3s-arm/licenses/LICENSE": b"agpl",
+            "games/3s-arm/scripts/run-3s-arm.sh": b"#!/bin/sh\n",
+            # Upstream's own notes, and the optional game data the user
+            # supplies from their own PS2 copy: neither is published.
+            "README.txt": b"notes",
+            "games/3s-arm/resources/SF33RD.AFS": b"game data",
+        }
+        for index, core in enumerate((self.CORE,) if cores is None else cores):
+            payload[core] = b"\xff\xff\xff\xffcore" + bytes([index])
+        output = io.BytesIO()
+        with zipfile.ZipFile(output, "w") as archive:
+            archive.writestr("games/3s-arm/resources/", "")
+            for path, data in payload.items():
+                if path != exclude:
+                    archive.writestr(path, data)
+        return output.getvalue()
+
+    def run_generator(self, archive: bytes, output: Path | None = None) -> int:
+        release = {
+            "tag_name": self.TAG,
+            "assets": [
+                {
+                    "name": self.ASSET_NAME,
+                    "browser_download_url": self.ARCHIVE_URL,
+                }
+            ],
+        }
+
+        def apply_tags(database, **_kwargs):
+            database["tag_dictionary"] = {"3s-arm": 0}
+            for descriptions in (database["files"], database["folders"]):
+                for description in descriptions.values():
+                    description["tags"] = [0]
+            for entry in database["archives"].values():
+                for key in ("files", "folders"):
+                    for description in entry["summary_inline"][key].values():
+                        description["tags"] = [0]
+
+        argv = ["generate_db.py"]
+        if output is not None:
+            argv += [
+                "--output", str(output),
+                "--repository", "theypsilon/MultiDatabases_MiSTer",
+                "--timestamp", "1",
+            ]
+        with (
+            patch("sys.argv", argv),
+            patch.object(
+                self.generator, "github_latest_release", return_value=release
+            ),
+            patch.object(self.generator, "http_get_bytes", return_value=archive),
+            patch("db_helpers.apply_standard_tags", side_effect=apply_tags),
+        ):
+            return self.generator.main()
+
+    def generated_database(self, archive: bytes) -> dict:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            output = Path(temporary_directory) / "3s-arm"
+            self.assertEqual(0, self.run_generator(archive, output))
+            return json.loads((output / "db.json").read_bytes())
+
+    def test_generates_the_database_from_the_release_zip(self) -> None:
+        database = self.generated_database(self.archive())
+
+        self.assertEqual("MultiDatabases/3s-arm", database["db_id"])
+        self.assertEqual(
+            "https://raw.githubusercontent.com/theypsilon/MultiDatabases_MiSTer/"
+            "db/3s-arm/db.json",
+            database["db_url"],
+        )
+        self.assertEqual({}, database["files"])
+        # The folder the README tells users to drop their own SF33RD.AFS into
+        # is created even though nothing is installed in it.
+        self.assertIn("games/3s-arm/resources", database["folders"])
+
+        archive = database["archives"]["release"]
+        self.assertEqual(self.ARCHIVE_URL, archive["archive_file"]["url"])
+        self.assertEqual(f"Installing 3S-ARM {self.TAG}", archive["description"])
+        self.assertEqual(
+            [
+                "MiSTer_3S-ARM",
+                self.CORE,
+                "games/3s-arm/bin/3s-arm",
+                "games/3s-arm/lib/libSDL3.so.0",
+                "games/3s-arm/lib/libminiupnpc.so.17",
+                "games/3s-arm/licenses/LICENSE",
+                "games/3s-arm/scripts/run-3s-arm.sh",
+            ],
+            sorted(archive["summary_inline"]["files"]),
+        )
+
+    def test_rejects_a_release_missing_any_required_file(self) -> None:
+        for path in self.generator.REQUIRED:
+            with self.subTest(path=path):
+                with self.assertRaisesRegex(RuntimeError, f"missing.*{path}"):
+                    self.run_generator(self.archive(exclude=path))
+
+    def test_installs_the_core_at_whatever_date_upstream_ships(self) -> None:
+        """Reviewed on pull request #23: the datecode MiSTer puts in a core
+        filename is upstream's to move, so a rebuilt core publishes without a
+        human. The core is installed where upstream publishes it, and the
+        `[3S-ARM]` section of MiSTer.ini still applies because MiSTer derives
+        a core's identity from the name with the datecode stripped."""
+        for core in (
+            self.CORE,
+            "_Other/3S-ARM_19991231.rbf",
+            # 2028 is a leap year, so this one is a date; see below for the
+            # same day in a year that is not.
+            "_Other/3S-ARM_20280229.rbf",
+        ):
+            with self.subTest(core=core):
+                database = self.generated_database(self.archive(cores=(core,)))
+                installed = database["archives"]["release"]["summary_inline"]["files"]
+                self.assertEqual(
+                    [core], [path for path in installed if path.endswith(".rbf")]
+                )
+
+    def test_rejects_a_core_whose_datecode_is_not_a_date(self) -> None:
+        """The shape is not the whole of it: a core has to be dated with a
+        calendar date, so eight digits that are not one stop the build rather
+        than install a core nobody can place in upstream's history."""
+        for core in (
+            "_Other/3S-ARM_20261332.rbf",
+            "_Other/3S-ARM_20270229.rbf",
+            "_Other/3S-ARM_00000000.rbf",
+        ):
+            with self.subTest(core=core):
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    f"not dated with a calendar date: {re.escape(core)}",
+                ):
+                    self.run_generator(self.archive(cores=(core,)))
+
+    def test_rejects_a_core_renamed_beyond_its_date(self) -> None:
+        """Everything but the date is still a reviewed contract. The `_Other`
+        mapping passes any name in that folder straight through, so without
+        this gate a rename would move the core file users have installed, or
+        install it somewhere the MiSTer menu does not look."""
+        for core in (
+            # The undated name upstream shipped up to v20260417: coming back
+            # to it is as much a rename as leaving it was.
+            "_Other/3S-ARM.rbf",
+            "_Other/3s-arm_20261021.rbf",
+            "_Other/3S-ARM-20261021.rbf",
+            "_Other/3S-ARM_2026102.rbf",
+            "_Other/cores/3S-ARM_20261021.rbf",
+        ):
+            with self.subTest(core=core):
+                with self.assertRaisesRegex(
+                    RuntimeError, f"exactly one .* core, found: {re.escape(core)}"
+                ):
+                    self.run_generator(self.archive(cores=(core,)))
+
+    def test_rejects_a_release_shipping_more_than_one_core(self) -> None:
+        """The MiSTer menu lists every `.rbf` in `_Other` separately, so two
+        cores would show 3S-ARM twice -- what upstream's own README warns
+        about -- and the Downloader would keep both installed. This entry had
+        no such check while its core name was pinned to a single string."""
+        for cores in (
+            (self.CORE, "_Other/3S-ARM_20261119.rbf"),
+            (self.CORE, "_Other/3S-ARM.rbf"),
+            (self.CORE, "_Other/SomethingElse.rbf"),
+        ):
+            with self.subTest(cores=cores):
+                with self.assertRaisesRegex(RuntimeError, "exactly one .* core"):
+                    self.run_generator(self.archive(cores=cores))
+
+    def test_rejects_a_release_shipping_no_core(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "exactly one .* core, found: none"):
+            self.run_generator(self.archive(cores=()))
 
 
 class Mms2GbReleaseTests(unittest.TestCase):
@@ -3373,9 +3579,9 @@ class Imsai8080GeneratorTests(unittest.TestCase):
     def setUpClass(cls):
         cls.generator = load_generator('imsai8080')
 
-    def release(self, date='20261028', prerelease=True):
+    def release(self, date='20261028-games', prerelease=False):
         g = self.generator
-        name = f'IMSAI8080-MiSTer-Downloader-{date}.zip'
+        name = f'IMSAI8080-MiSTer-Downloader-{date}-community.zip'
         return {'tag_name':f'mister-downloader-{date}','prerelease':prerelease,
                 'draft':False,'assets':[{'name':name,'browser_download_url':
                 f'https://github.com/{g.UPSTREAM}/releases/download/mister-downloader-{date}/{name}'}]}
@@ -3390,6 +3596,14 @@ class Imsai8080GeneratorTests(unittest.TestCase):
             f'<mistergamedescription><rbf>{g.CORE[:-4]}</rbf>'
             f'<file type="f" index="0" path="/media/fat/{g.DEMO}"/>'
             '<setname same_dir="1">IMSAI8080_Downloader</setname></mistergamedescription>').encode()
+        for path in g.GAME_REQUIRED - g.REQUIRED:
+            files['SD/' + path] = b'notice'
+        for launcher, (program, index) in (g.GAME_LAUNCHERS | g.OPTIONAL_LAUNCHERS).items():
+            files['SD/' + launcher] = (
+                f'<mistergamedescription><rbf>{g.CORE[:-4]}</rbf>'
+                f'<file type="f" index="{index}" path="/media/fat/{program}"/>'
+                '<setname same_dir="1">IMSAI8080_Downloader</setname></mistergamedescription>'
+            ).encode()
         if change: change(files)
         buffer=io.BytesIO()
         with zipfile.ZipFile(buffer,'w') as archive:
@@ -3403,10 +3617,10 @@ class Imsai8080GeneratorTests(unittest.TestCase):
         g=self.generator
         r=self.release()
         self.assertEqual(g.select_release([
-            {'tag_name':'mega65-20261030','assets':[]},self.release('20261029'),r])[0],r)
+            {'tag_name':'mega65-20261030','assets':[]},self.release('20261029-games',True),r])[0],r)
 
     def test_newest_stable_missing_asset_fails_instead_of_freezing(self):
-        r=self.release('20261029',False); r['assets']=[]
+        r=self.release('20261029-games',False); r['assets']=[]
         with self.assertRaisesRegex(RuntimeError,'exactly one'):
             self.generator.select_release([self.release(),r])
 
@@ -3449,7 +3663,7 @@ class Imsai8080GeneratorTests(unittest.TestCase):
         g=self.generator; a,data=self.payload()
         db=g.build_database(a,data,'x/y',1)
         files=db['archives']['release']['summary_inline']['files']
-        self.assertEqual(set(files),g.REQUIRED)
+        self.assertEqual(set(files),g.GAME_REQUIRED)
         self.assertFalse(files[g.DEMO]['overwrite'])
         self.assertTrue(files[g.CORE]['overwrite'])
         self.assertNotIn('config',db['folders'])
@@ -3467,38 +3681,407 @@ class Imsai8080GeneratorTests(unittest.TestCase):
 
 
 
-    def games_payload(self, wrong_index=False):
-        g=self.generator
-        def extend(files):
-            for path in g.GAME_REQUIRED-g.REQUIRED:
-                files['SD/'+path]=b'notice'
-            for launcher,(program,index) in g.GAME_LAUNCHERS.items():
-                if wrong_index and index=='1': index='0'
-                files['SD/'+program]=b'\x76'
-                files['SD/'+launcher]=(
-                    f'<mistergamedescription><rbf>{g.CORE[:-4]}</rbf>'
-                    f'<file type="f" index="{index}" path="/media/fat/{program}"/>'
-                    '<setname same_dir="1">IMSAI8080_Downloader</setname></mistergamedescription>').encode()
-        asset,data=self.payload(extend)
-        asset.update(self.release('20261028-games')['assets'][0])
-        return asset,data
+    def test_only_regular_games_channel_selected(self):
+        stable = self.release()
+        candidates = [self.release('20261201'), self.release('20261202-games', True), stable]
+        self.assertEqual(self.generator.select_release(candidates)[0], stable)
 
-    def test_games_release_selected_over_terminal_only(self):
-        r=self.release('20261028-games')
-        self.assertEqual(self.generator.select_release([self.release(),r])[0],r)
-
-    def test_all_games_preserved_on_updates(self):
-        g=self.generator;a,data=self.games_payload()
-        db=g.build_database(a,data,'x/y',1)
-        files=db['archives']['release']['summary_inline']['files']
-        self.assertEqual(set(files),g.GAME_REQUIRED)
-        for program,_ in g.GAME_LAUNCHERS.values():
+    def test_optional_binaries_are_never_distributed(self):
+        g = self.generator
+        asset, data = self.payload()
+        files = g.build_database(asset, data, 'x/y', 1)['archives']['release']['summary_inline']['files']
+        for path, _ in g.OPTIONAL_LAUNCHERS.values():
+            self.assertNotIn(path, files)
+            bad_asset, bad_data = self.payload(lambda members: members.update({'SD/' + path: b'x'}))
+            with self.assertRaisesRegex(RuntimeError, 'archive files'):
+                g.build_database(bad_asset, bad_data, 'x/y', 1)
+        for program, _ in g.GAME_LAUNCHERS.values():
             self.assertFalse(files[program]['overwrite'])
 
     def test_kill_lights_requires_game_input_mode(self):
-        a,data=self.games_payload(wrong_index=True)
-        with self.assertRaisesRegex(RuntimeError,'Launcher/program mismatch'):
-            self.generator.build_database(a,data,'x/y',1)
+        path = 'SD/' + next(k for k in self.generator.OPTIONAL_LAUNCHERS if 'Kill the Lights' in k)
+        def wrong_mode(files):
+            files[path] = files[path].replace(b'index="1"', b'index="0"')
+        asset, data = self.payload(wrong_mode)
+        with self.assertRaisesRegex(RuntimeError, 'Launcher/program mismatch'):
+            self.generator.build_database(asset, data, 'x/y', 1)
+
+
+class PapriumGeneratorTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.generator = load_generator("paprium")
+
+    VERSION = "0.3.1"
+    ARCHIVE_URL = (
+        "https://github.com/thekoalakoa/Paprium_MiSTer/releases/download/"
+        "v0.3.1/Paprium_MiSTer_0.3.1.zip"
+    )
+    MGL_REVISION = "d" * 40
+    CORE = bytes(1_200_000)
+    FIRMWARE = bytes(262_144)
+    # The repository this entry tracked until it retired itself, named `final`
+    # and archived read-only, and whose successor the repository owner accepted
+    # on pull request #22. The tests below use it as the other repository: going
+    # back to it, or to its dated-core releases, needs its own review.
+    RETIRED_UPSTREAM = "MisterPezz82/Paprium_MegaDrive_MiSTer"
+
+    def launcher(
+        self,
+        *,
+        rbf: str = "_Console/Paprium",
+        firmware: str = "/media/fat/games/Paprium/little_man_firmware.bin",
+        index: str = "4",
+    ) -> bytes:
+        """The shape of upstream's own launcher, comment included."""
+        return (
+            "<mistergamedescription>\n"
+            f"    <rbf>{rbf}</rbf>\n"
+            "    <!-- 0.3.0: load the Little-Man firmware first, then the game. -->\n"
+            f'    <file delay="1" type="f" index="{index}" path="{firmware}"/>\n'
+            '    <file delay="1" type="f" index="1" '
+            'path="/media/fat/games/Paprium/Paprium/Paprium.md"/>\n'
+            "</mistergamedescription>\n"
+        ).encode("utf-8")
+
+    def member(self, path: str, data: bytes = b"data"):
+        return self.generator.ArchiveMember(archive_path=path, path=path, data=data)
+
+    def release_members(self, *extra, exclude: str = ""):
+        payload = {
+            "_Console/Paprium.rbf": self.CORE,
+            "_Console/Paprium.mgl": self.launcher(),
+            "games/Paprium/little_man_firmware.bin": self.FIRMWARE,
+        }
+        return [
+            self.member(path, data)
+            for path, data in payload.items()
+            if path != exclude
+        ] + list(extra)
+
+    @staticmethod
+    def asset(name: str, url: str | None = None) -> dict[str, str]:
+        return {
+            "name": name,
+            "browser_download_url": url or f"https://example.com/{name}",
+        }
+
+    def release(self) -> dict[str, object]:
+        """A release shaped like thekoalakoa/Paprium_MiSTer v0.3.1."""
+        return {
+            "tag_name": "v0.3.1",
+            "assets": [self.asset("Paprium_MiSTer_0.3.1.zip", self.ARCHIVE_URL)],
+        }
+
+    def archive(self, *, members=None) -> bytes:
+        output = io.BytesIO()
+        with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
+            for member in self.release_members() if members is None else members:
+                archive.writestr(member.path, member.data)
+        return output.getvalue()
+
+    def test_selects_the_one_versioned_bundle_of_the_release(self) -> None:
+        """0.2.6 attached an unrelated cpu-mate-brain ZIP next to the bundle, so
+        the bundle is picked by name and its version comes from that name."""
+        release = self.release()
+        release["assets"] = [
+            self.asset("cpu-mate-brain_0.3.1.zip"),
+            *release["assets"],
+        ]
+
+        asset, version = self.generator.release_asset(release)
+
+        self.assertEqual("Paprium_MiSTer_0.3.1.zip", asset["name"])
+        self.assertEqual("0.3.1", version)
+
+    def test_rejects_a_release_without_exactly_one_bundle(self) -> None:
+        for assets in (
+            [],
+            [self.asset("cpu-mate-brain_0.3.1.zip")],
+            [
+                self.asset("Paprium_MiSTer_0.3.1.zip", self.ARCHIVE_URL),
+                self.asset("Paprium_MiSTer_0.3.2.zip"),
+            ],
+        ):
+            with self.subTest(assets=[asset["name"] for asset in assets]):
+                with self.assertRaisesRegex(RuntimeError, "exactly one"):
+                    self.generator.release_asset(
+                        {"tag_name": "v0.3.1", "assets": assets}
+                    )
+
+    def test_rejects_the_retired_projects_release_shapes(self) -> None:
+        """Neither the retired project's V.08 (a dated core, a cue sheet and two
+        launchers) nor its assetless retirement release can satisfy this entry,
+        so a move back to it fails the generator instead of publishing."""
+        for tag, names in (
+            (
+                "V.08",
+                (
+                    "MegaDrive_Paprium_20261013.rbf",
+                    "MegaDrive_Paprium_V08.zip",
+                    "paprium.cue",
+                    "Paprium.mgl",
+                    "Paprium_PCM.mgl",
+                ),
+            ),
+            ("final", ()),
+        ):
+            with self.subTest(tag=tag):
+                with self.assertRaisesRegex(RuntimeError, "exactly one"):
+                    self.generator.release_asset(
+                        {
+                            "tag_name": tag,
+                            "assets": [self.asset(name) for name in names],
+                        }
+                    )
+
+    def test_rejects_a_bundle_url_from_another_release(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "does not belong to release"):
+            self.generator.release_asset(
+                {
+                    "tag_name": "v0.3.2",
+                    "assets": [
+                        self.asset("Paprium_MiSTer_0.3.1.zip", self.ARCHIVE_URL)
+                    ],
+                }
+            )
+
+    def test_installs_the_core_and_firmware_into_this_entrys_folders(self) -> None:
+        """The reviewed layout decision: the core keeps this entry's
+        "_Custom Cores/Cores" folder instead of upstream's "_Console", the
+        firmware lands in the games/PapriumMD folder the shipped launcher's
+        setname opens, and upstream's own launcher is read but not installed."""
+        selected = self.generator.selected_files(self.release_members())
+
+        self.assertEqual(
+            [
+                ("_Custom Cores/Cores/Paprium.rbf", "_Console/Paprium.rbf"),
+                (
+                    "games/PapriumMD/little_man_firmware.bin",
+                    "games/Paprium/little_man_firmware.bin",
+                ),
+            ],
+            [(destination, member.path) for destination, member in selected],
+        )
+
+    def test_rejects_a_bundle_with_unexpected_files(self) -> None:
+        for path in ("_Console/Paprium_alt.rbf", "README.md", "linux/user-startup.sh"):
+            with self.subTest(path=path):
+                with self.assertRaisesRegex(RuntimeError, "does not expect"):
+                    self.generator.selected_files(
+                        self.release_members(self.member(path))
+                    )
+
+    def test_rejects_a_bundle_missing_any_reviewed_file(self) -> None:
+        for path in (
+            "_Console/Paprium.rbf",
+            "_Console/Paprium.mgl",
+            "games/Paprium/little_man_firmware.bin",
+        ):
+            with self.subTest(path=path):
+                with self.assertRaisesRegex(RuntimeError, "missing required files"):
+                    self.generator.selected_files(self.release_members(exclude=path))
+
+    def test_rejects_implausible_core_and_firmware_payloads(self) -> None:
+        cases = {
+            "_Console/Paprium.rbf": ("implausible RBF size", b"not a core"),
+            "games/Paprium/little_man_firmware.bin": ("implausible size", b""),
+        }
+        for path, (message, data) in cases.items():
+            with self.subTest(path=path):
+                members = self.release_members(exclude=path)
+                members.append(self.member(path, data))
+                with self.assertRaisesRegex(RuntimeError, message):
+                    self.generator.selected_files(members)
+
+    def test_rejects_an_upstream_launcher_that_moved_the_payload(self) -> None:
+        """Upstream's launcher is the structured statement of which member is
+        the core and that the firmware is one of its load entries. A release
+        that moves either fails for review instead of being guessed at."""
+        cases = {
+            "core": (dict(rbf="_Console/Paprium_v2"), "must launch"),
+            "firmware": (
+                dict(firmware="/media/fat/games/Paprium/firmware.bin"),
+                "must load",
+            ),
+            "index": (dict(index="3"), "must load"),
+        }
+        for name, (overrides, message) in cases.items():
+            with self.subTest(name=name):
+                members = self.release_members(exclude="_Console/Paprium.mgl")
+                members.append(
+                    self.member("_Console/Paprium.mgl", self.launcher(**overrides))
+                )
+                with self.assertRaisesRegex(RuntimeError, message):
+                    self.generator.selected_files(members)
+
+    def test_rejects_an_upstream_launcher_that_is_not_an_mgl(self) -> None:
+        for data in (b"Paprium 0.3.1\n", b"<mistergame><rbf>x</rbf></mistergame>"):
+            with self.subTest(data=data):
+                members = self.release_members(exclude="_Console/Paprium.mgl")
+                members.append(self.member("_Console/Paprium.mgl", data))
+                with self.assertRaisesRegex(
+                    RuntimeError, "not a readable MGL|not a MiSTer launcher"
+                ):
+                    self.generator.selected_files(members)
+
+    def test_the_shipped_launcher_follows_the_renamed_core(self) -> None:
+        self.generator.validate_mgl(
+            (ROOT / "paprium" / "PapriumMD.mgl").read_bytes()
+        )
+
+    def test_rejects_a_launcher_still_pointing_at_the_retired_core(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "must launch"):
+            self.generator.validate_mgl(
+                b"<mistergamedescription>\n"
+                b"\t<rbf>_Custom Cores/Cores/MegaDrive_Paprium</rbf>\n"
+                b"\t<setname>PapriumMD</setname>\n"
+                b"</mistergamedescription>\n"
+            )
+
+    def test_rejects_a_launcher_that_renames_the_game_folder(self) -> None:
+        """Following upstream's Paprium naming would move the ROM folder and
+        the saves of every existing user, which this review decided against."""
+        with self.assertRaisesRegex(RuntimeError, "reviewed PapriumMD setname"):
+            self.generator.validate_mgl(
+                b"<mistergamedescription>\n"
+                b"\t<rbf>_Custom Cores/Cores/Paprium</rbf>\n"
+                b"\t<setname>Paprium</setname>\n"
+                b"</mistergamedescription>\n"
+            )
+
+    def test_follows_the_reviewed_successor_repository(self) -> None:
+        """The retired repository named its successor in a retirement notice and
+        in its description, both prose, so the generator failed closed until the
+        repository owner accepted the move on pull request #22. The accepted
+        repository is pinned here."""
+        self.assertEqual("thekoalakoa/Paprium_MiSTer", self.generator.UPSTREAM)
+        self.assertNotEqual(self.RETIRED_UPSTREAM, self.generator.UPSTREAM)
+
+    def test_discovery_holds_the_reviewed_upstream_to_its_name(self) -> None:
+        """Archiving left no redirect behind, so the identity check could not
+        see this handover: the retired path still answered under its own name.
+        Accepting the successor did not spend that gate -- it now pins the new
+        repository, so the next rename or transfer fails before any asset is
+        fetched."""
+
+        def answer(repository: str) -> bytes:
+            return json.dumps(
+                {
+                    "tag_name": "v0.3.1",
+                    "url": f"https://api.github.com/repos/{repository}/releases/1",
+                }
+            ).encode("utf-8")
+
+        with patch.object(
+            db_helpers, "http_get_bytes", return_value=answer(self.generator.UPSTREAM)
+        ):
+            release = self.generator.github_latest_release(self.generator.UPSTREAM)
+        self.assertEqual("v0.3.1", release["tag_name"])
+
+        with patch.object(
+            db_helpers, "http_get_bytes", return_value=answer(self.RETIRED_UPSTREAM)
+        ):
+            with self.assertRaisesRegex(RuntimeError, "renamed or transferred"):
+                self.generator.github_latest_release(self.generator.UPSTREAM)
+
+    def test_generates_the_database_from_the_release_bundle(self) -> None:
+        archive = self.archive()
+        mgl = (ROOT / "paprium" / "PapriumMD.mgl").read_bytes()
+
+        def apply_tags(database, **_kwargs):
+            database["tag_dictionary"] = {"paprium": 0}
+            for descriptions in (database["files"], database["folders"]):
+                for description in descriptions.values():
+                    description["tags"] = [0]
+            for entry in database["archives"].values():
+                for key in ("files", "folders"):
+                    for description in entry["summary_inline"][key].values():
+                        description["tags"] = [0]
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            output = Path(temporary_directory) / "paprium"
+            with (
+                patch(
+                    "sys.argv",
+                    [
+                        "generate_db.py",
+                        "--output", str(output),
+                        "--repository", "theypsilon/MultiDatabases_MiSTer",
+                        "--timestamp", "1",
+                    ],
+                ),
+                patch.object(
+                    self.generator, "github_latest_release", return_value=self.release()
+                ),
+                patch.object(
+                    self.generator, "http_get_bytes", return_value=archive
+                ),
+                patch.object(
+                    self.generator, "git_file_revision", return_value=self.MGL_REVISION
+                ),
+                patch("db_helpers.apply_standard_tags", side_effect=apply_tags),
+            ):
+                self.assertEqual(0, self.generator.main())
+
+            database = json.loads((output / "db.json").read_bytes())
+
+        self.assertEqual("MultiDatabases/paprium", database["db_id"])
+        self.assertEqual(
+            "https://raw.githubusercontent.com/theypsilon/MultiDatabases_MiSTer/"
+            "db/paprium/db.json",
+            database["db_url"],
+        )
+
+        self.assertEqual(["_Custom Cores/PapriumMD.mgl"], list(database["files"]))
+        launcher = database["files"]["_Custom Cores/PapriumMD.mgl"]
+        self.assertEqual(
+            "https://raw.githubusercontent.com/theypsilon/MultiDatabases_MiSTer/"
+            f"{self.MGL_REVISION}/paprium/PapriumMD.mgl",
+            launcher["url"],
+        )
+        self.assertEqual(hashlib.md5(mgl).hexdigest(), launcher["hash"])
+
+        entry = database["archives"]["release"]
+        self.assertEqual(self.ARCHIVE_URL, entry["archive_file"]["url"])
+        self.assertEqual(hashlib.md5(archive).hexdigest(), entry["archive_file"]["hash"])
+        self.assertEqual("Installing Paprium for MiSTer 0.3.1", entry["description"])
+
+        files = entry["summary_inline"]["files"]
+        self.assertEqual(
+            [
+                "_Custom Cores/Cores/Paprium.rbf",
+                "games/PapriumMD/little_man_firmware.bin",
+            ],
+            list(files),
+        )
+        core = files["_Custom Cores/Cores/Paprium.rbf"]
+        self.assertEqual("_Console/Paprium.rbf", core["arc_at"])
+        self.assertEqual(hashlib.md5(self.CORE).hexdigest(), core["hash"])
+        self.assertTrue(core["reboot"])
+        firmware = files["games/PapriumMD/little_man_firmware.bin"]
+        self.assertEqual("games/Paprium/little_man_firmware.bin", firmware["arc_at"])
+        self.assertEqual(hashlib.md5(self.FIRMWARE).hexdigest(), firmware["hash"])
+        self.assertNotIn("reboot", firmware)
+        self.assertEqual(
+            ["_Custom Cores", "_Custom Cores/Cores", "games", "games/PapriumMD"],
+            list(entry["summary_inline"]["folders"]),
+        )
+
+    def test_an_mgl_inconsistent_with_the_installed_core_fails_the_generator(
+        self,
+    ) -> None:
+        with (
+            patch("sys.argv", ["generate_db.py"]),
+            patch.object(
+                self.generator, "github_latest_release", return_value=self.release()
+            ),
+            patch.object(self.generator, "http_get_bytes", return_value=self.archive()),
+            patch.object(self.generator, "git_file_revision", side_effect=AssertionError),
+            patch.object(self.generator, "MGL_RBF", "_Custom Cores/Cores/MegaDrive_Paprium"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "must launch"):
+                self.generator.main()
 
 
 if __name__ == "__main__":
