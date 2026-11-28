@@ -46,7 +46,7 @@ the files it owns; this preservation policy is for normal updates, not uninstall
 Download
 [`downloader_MultiDatabases_imsai8080.zip`](https://raw.githubusercontent.com/theypsilon/MultiDatabases_MiSTer/db/imsai8080/downloader_MultiDatabases_imsai8080.zip),
 extract it to `/media/fat` on the MiSTer SD card, and run `update` or `update_all`.
-Start **Computer â†’ IMSAI8080 - Terminal (Updater)** and type a line plus Enter.
+Start **Computer -> IMSAI8080 - Terminal (Updater)** and type a line plus Enter.
 Use F7 to enlarge/restore the panel and F12 for the core menu.
 
 No BIOS files, extra SDRAM module or `MiSTer.ini` changes are required. The bundled
