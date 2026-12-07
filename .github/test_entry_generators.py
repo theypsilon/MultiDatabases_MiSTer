@@ -19,6 +19,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Sequence
 from unittest.mock import call, patch
+from xml.etree import ElementTree
 
 import db_helpers
 
@@ -3598,6 +3599,7 @@ class PapriumGeneratorTests(unittest.TestCase):
         rbf: str = "_Console/Paprium",
         firmware: str = "/media/fat/games/Paprium/little_man_firmware.bin",
         index: str = "4",
+        game_index: str = "1",
     ) -> bytes:
         """The shape of upstream's own launcher, comment included."""
         return (
@@ -3605,9 +3607,20 @@ class PapriumGeneratorTests(unittest.TestCase):
             f"    <rbf>{rbf}</rbf>\n"
             "    <!-- 0.3.0: load the Little-Man firmware first, then the game. -->\n"
             f'    <file delay="1" type="f" index="{index}" path="{firmware}"/>\n'
-            '    <file delay="1" type="f" index="1" '
+            f'    <file delay="1" type="f" index="{game_index}" '
             'path="/media/fat/games/Paprium/Paprium/Paprium.md"/>\n'
             "</mistergamedescription>\n"
+        ).encode("utf-8")
+
+    @staticmethod
+    def shipped_launcher(*files: str) -> bytes:
+        """This entry's launcher with the given load entries."""
+        return (
+            "<mistergamedescription>\n"
+            "\t<rbf>_Custom Cores/Cores/Paprium</rbf>\n"
+            "\t<setname>PapriumMD</setname>\n"
+            + "".join(f"\t{file}\n" for file in files)
+            + "</mistergamedescription>\n"
         ).encode("utf-8")
 
     def member(self, path: str, data: bytes = b"data"):
@@ -3771,6 +3784,7 @@ class PapriumGeneratorTests(unittest.TestCase):
                 "must load",
             ),
             "index": (dict(index="3"), "must load"),
+            "game index": (dict(game_index="2"), "must load"),
         }
         for name, (overrides, message) in cases.items():
             with self.subTest(name=name):
@@ -3795,6 +3809,56 @@ class PapriumGeneratorTests(unittest.TestCase):
         self.generator.validate_mgl(
             (ROOT / "paprium" / "PapriumMD.mgl").read_bytes()
         )
+
+    def test_the_shipped_launcher_loads_the_firmware_and_then_the_game(self) -> None:
+        """Like upstream's own launcher, it loads the installed firmware and then
+        the game, so users no longer load the firmware from the OSD each time.
+        The game path is relative, so MiSTer resolves it in the PapriumMD games
+        folder on whichever drive holds it."""
+        root = ElementTree.fromstring(
+            (ROOT / "paprium" / "PapriumMD.mgl").read_text(encoding="utf-8")
+        )
+
+        self.assertEqual(
+            [
+                ("f", "4", "/media/fat/games/PapriumMD/little_man_firmware.bin"),
+                ("f", "1", "Paprium.md"),
+            ],
+            [
+                (file.get("type"), file.get("index"), file.get("path"))
+                for file in root.findall("file")
+            ],
+        )
+        self.assertEqual(
+            "/media/fat/" + self.generator.FIRMWARE_PATH,
+            self.generator.MGL_FIRMWARE_LOAD_PATH,
+        )
+
+    def test_rejects_a_launcher_that_does_not_load_the_firmware_then_the_game(self) -> None:
+        firmware = (
+            '<file delay="1" type="f" index="4" '
+            'path="/media/fat/games/PapriumMD/little_man_firmware.bin"/>'
+        )
+        game = '<file delay="1" type="f" index="1" path="Paprium.md"/>'
+        cases = {
+            "no load entries": (),
+            "firmware only": (firmware,),
+            "game first": (game, firmware),
+            "upstream firmware folder": (
+                firmware.replace("games/PapriumMD/", "games/Paprium/"),
+                game,
+            ),
+            "absolute game path": (
+                firmware,
+                game.replace('"Paprium.md"', '"/media/fat/games/PapriumMD/Paprium.md"'),
+            ),
+            "firmware index": (firmware.replace('index="4"', 'index="3"'), game),
+            "mounted instead of loaded": (firmware, game.replace('type="f"', 'type="s"')),
+        }
+        for name, files in cases.items():
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(RuntimeError, "must load"):
+                    self.generator.validate_mgl(self.shipped_launcher(*files))
 
     def test_rejects_a_launcher_still_pointing_at_the_retired_core(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "must launch"):

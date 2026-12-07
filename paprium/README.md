@@ -32,10 +32,11 @@ file and removes the old one.
 
 The launcher keeps its `PapriumMD.mgl` name and its `PapriumMD` setname, so the
 menu entry stays where it was and the ROM folder, saves and core settings
-existing users already have are still picked up. Only the core it launches
-changed. Upstream's own `Paprium.mgl` is deliberately not installed: it loads a
-ROM from `games/Paprium/Paprium/`, which is not where this database has users
-keep theirs.
+existing users already have are still picked up. It launches the new core and,
+like upstream's own launcher, loads the Little-Man firmware and then the game.
+Upstream's own `Paprium.mgl` is deliberately not installed: it loads a ROM from
+`games/Paprium/Paprium/`, which is not where this database has users keep
+theirs.
 
 ## Installation
 
@@ -45,10 +46,10 @@ extract it to `/media/fat` on the MiSTer SD card, and run the MiSTer updaters.
 
 No `MiSTer.ini` changes are required.
 
-Place your own compatible Paprium ROM image in `/media/fat/games/PapriumMD/`.
+Place your own copy of Paprium in `games/PapriumMD/`, named `Paprium.md`.
 The database provides the core, the launcher and the Little-Man firmware; it
-does not include the ROM. Load that firmware from the core's OSD before loading
-your ROM, the order upstream's own launcher uses — it is installed in the same
-folder the core's file browser opens, next to your ROM. The `paprium.cue`
-CD-audio and PCM launchers the previous core shipped are not part of this
-release.
+does not include the ROM. `PapriumMD.mgl` loads the firmware and then
+`Paprium.md`, the order upstream's own launcher uses. A ROM under another name
+is not loaded automatically: once the firmware has loaded, pick it from the
+core's OSD. The `paprium.cue` CD-audio and PCM launchers the previous core
+shipped are not part of this release.

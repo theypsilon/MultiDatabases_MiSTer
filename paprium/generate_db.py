@@ -76,6 +76,10 @@ UPSTREAM_FIRMWARE = "games/Paprium/little_man_firmware.bin"
 UPSTREAM_CORE_RBF = "_Console/Paprium"
 FIRMWARE_LOAD_PATH = f"{MISTER_ROOT}{UPSTREAM_FIRMWARE}"
 FIRMWARE_LOAD_INDEX = "4"
+# Upstream's launcher loads the firmware through load entry 4 and then the game
+# through load entry 1, the core's "Load *.BINGENMD" row. This entry's launcher
+# repeats both, so a release that changes either fails here for review.
+GAME_LOAD_INDEX = "1"
 EXPECTED = frozenset({UPSTREAM_CORE, UPSTREAM_LAUNCHER, UPSTREAM_FIRMWARE})
 
 MINIMUM_CORE_SIZE = 1_000_000
@@ -104,6 +108,22 @@ MGL_NAME = "PapriumMD.mgl"
 MGL_PATH = f"_Custom Cores/{MGL_NAME}"
 MGL_SETNAME = "PapriumMD"
 MGL_RBF = "_Custom Cores/Cores/Paprium"
+
+# Reviewed launcher behaviour: like upstream's own launcher, PapriumMD.mgl loads
+# the Little-Man firmware first and then the game, so users no longer load the
+# firmware from the OSD on every launch. The firmware path is absolute because
+# the Downloader always installs it on the SD card. The game path is relative,
+# so MiSTer resolves it in the PapriumMD games folder wherever the user keeps
+# it, USB drives included, under the Paprium.md name upstream asks for. MiSTer
+# skips a load entry whose file is missing, so a ROM under another name only
+# skips that step: the firmware is already loaded, and the game is picked from
+# the OSD as before.
+MGL_FIRMWARE_LOAD_PATH = f"{MISTER_ROOT}{FIRMWARE_PATH}"
+MGL_GAME_LOAD_PATH = "Paprium.md"
+MGL_LOADS = (
+    ("f", FIRMWARE_LOAD_INDEX, MGL_FIRMWARE_LOAD_PATH),
+    ("f", GAME_LOAD_INDEX, MGL_GAME_LOAD_PATH),
+)
 
 
 def release_asset(release: Mapping[str, Any]) -> tuple[dict[str, Any], str]:
@@ -171,6 +191,14 @@ def validate_upstream_launcher(member: ArchiveMember) -> None:
             + (", ".join(indexes) or "no entry for it")
         )
 
+    loads = [str(element.get("index")) for element in root.findall("file")]
+    if loads != [FIRMWARE_LOAD_INDEX, GAME_LOAD_INDEX]:
+        raise RuntimeError(
+            f"{member.path} must load the firmware through load entry "
+            f"{FIRMWARE_LOAD_INDEX} and then the game through load entry "
+            f"{GAME_LOAD_INDEX}, found: " + (", ".join(loads) or "no load entries")
+        )
+
 
 def selected_files(
     members: Sequence[ArchiveMember],
@@ -213,6 +241,26 @@ def validate_mgl(mgl_data: bytes) -> None:
         raise RuntimeError(f"{MGL_NAME} must launch {CORE_PATH} through {expected_rbf}")
     if f"<setname>{MGL_SETNAME}</setname>" not in text:
         raise RuntimeError(f"{MGL_NAME} must keep its reviewed {MGL_SETNAME} setname")
+
+    try:
+        root = ElementTree.fromstring(text)
+    except ElementTree.ParseError as exc:
+        raise RuntimeError(f"{MGL_NAME} is not a readable MGL") from exc
+    loads = tuple(
+        (
+            (element.get("type") or "").lower(),
+            str(element.get("index")),
+            element.get("path") or "",
+        )
+        for element in root.findall("file")
+    )
+    if loads != MGL_LOADS:
+        raise RuntimeError(
+            f"{MGL_NAME} must load {MGL_FIRMWARE_LOAD_PATH} through load entry "
+            f"{FIRMWARE_LOAD_INDEX} and then {MGL_GAME_LOAD_PATH} through load "
+            f"entry {GAME_LOAD_INDEX}, found: "
+            + (", ".join(f"{index}={path}" for _, index, path in loads) or "no load entries")
+        )
 
 
 def main() -> int:

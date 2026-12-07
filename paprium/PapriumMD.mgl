@@ -1,4 +1,6 @@
 <mistergamedescription>
 	<rbf>_Custom Cores/Cores/Paprium</rbf>
 	<setname>PapriumMD</setname>
+	<file delay="1" type="f" index="4" path="/media/fat/games/PapriumMD/little_man_firmware.bin"/>
+	<file delay="1" type="f" index="1" path="Paprium.md"/>
 </mistergamedescription>
