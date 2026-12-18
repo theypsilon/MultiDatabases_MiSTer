@@ -8,12 +8,13 @@
   `https://raw.githubusercontent.com/theypsilon/MultiDatabases_MiSTer/db/maldita-castilla/db.json`
 
 Maldita Castilla MiSTer is a hybrid FPGA/ARM port of Locomalito's GameMaker
-game. The ARM-side `gmloader` engine runs the original game while a custom FPGA
-core accelerates rasterisation. The database follows the latest stable,
-versioned upstream release and installs its dated core and Cores-menu MGL, the
-ARM engine and its launcher, the mister-hybrid `main=` hook with this core's
-registry entry, runtime libraries, the optional write-combining kernel module,
-the included game, and the `Scripts/MalditaCastilla.sh` and
+game. The ARM-side `gmloader` engine runs the original game and, since upstream
+v0.5.0, draws through OpenGL ES 2.0 on Pinedra GPU's ES2 profile core (renamed
+"Maldita Castilla") with Mesa's pinedra driver. The database follows the latest
+stable, versioned upstream release and installs its dated core and Cores-menu
+MGL, the ARM engine and its launcher, the mister-hybrid `main=` hook with this
+core's registry entry, the GL runtime libraries, Pinedra GPU's licences and
+source note, the included game, and the `Scripts/MalditaCastilla.sh` and
 `Scripts/MalditaCastilla_CoresMenu.sh` menu entries. Everything else lands
 under `_Other/` and `games/gmloader/`.
 
@@ -57,12 +58,13 @@ the one above (backing `MiSTer.ini` up first) and starts the game. Running
 **Scripts → MalditaCastilla** once makes the same change. The update removes
 the `games/Maldita Castilla/` launcher and module files.
 
-If the Downloader requests a reboot after installing or updating the `mem_wc`
-kernel module, reboot before the next launch so an already-loaded copy cannot
-remain resident. No BIOS file or separately supplied game file is required.
+**Upgrading to v0.5.0 (Pinedra GPU):** nothing to set up; every path and the
+`main=` line stay the same. The update removes the older dated fabric core, the
+`mem_wc` kernel modules and `mesa/libtinfo.so.6`, none of which this release
+uses. No BIOS file or separately supplied game file is required.
 
 No daemon is required. When upgrading an older manual installation, delete a
 leftover `/media/fat/games/Maldita Castilla/_handler.sh` before launching: the
 Master_Daemon treats that filename as a hook and can otherwise start a second
-engine. If multiple dated `_Other/MalditaCastilla_*.rbf` files remain after an
-update, remove the older copies so the Cores menu cannot launch a stale core.
+engine. Older dated `_Other/MalditaCastilla_*.rbf` files left by a manual
+install are deleted by the launcher on its next start (upstream v0.5.0 and later).
