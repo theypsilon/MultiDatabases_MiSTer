@@ -1304,6 +1304,69 @@ class MalditaCastillaGeneratorTests(unittest.TestCase):
             [path for path, _ in selected if path.startswith("Scripts/")],
         )
 
+    def test_rejects_the_pinedra_es2_runtime_until_it_is_reviewed(self) -> None:
+        # Upstream v0.5.x moved to Pinedra GPU's ES2 core. Each of its three
+        # contract changes stops the release alone, so none can slip through
+        # by itself while the switch awaits review.
+        generator = self.generator
+        libtinfo = "games/gmloader/mesa/libtinfo.so.6"
+        es2_config = json.dumps(
+            {
+                "save_dir": "saves",
+                "apk_path": "mygame.apk",
+                "blitter": 0,
+                "force_platform": "os_android",
+            }
+        ).encode()
+        cases = (
+            (
+                "libtinfo dropped",
+                [m for m in self.release_members() if m.path != libtinfo],
+                f"missing required files: {re.escape(libtinfo)}",
+            ),
+            (
+                "mem_wc dropped",
+                [
+                    m
+                    for m in self.release_members()
+                    if not generator.MODULE_PATTERN.fullmatch(m.path)
+                ],
+                r"no mem_wc-<kernel>\.ko",
+            ),
+            (
+                "blitter 0",
+                self.replace(
+                    self.release_members(), generator.CONFIG, es2_config
+                ),
+                "FPGA blitter",
+            ),
+        )
+        for name, members, message in cases:
+            with self.subTest(change=name):
+                with self.assertRaisesRegex(RuntimeError, message):
+                    self.select(members)
+
+        # The whole v0.5.1 layout fails first on the file the build reported.
+        v051 = [
+            member
+            for member in self.replace(
+                self.release_members(
+                    self.member(
+                        "games/gmloader/mesa/libSDL2-2.0.so.0", self.ARM_ELF
+                    ),
+                    self.member("games/gmloader/pinedra-gpu/SOURCE.txt"),
+                ),
+                generator.CONFIG,
+                es2_config,
+            )
+            if member.path != libtinfo
+            and not generator.MODULE_PATTERN.fullmatch(member.path)
+        ]
+        with self.assertRaisesRegex(
+            RuntimeError, f"missing required files: {re.escape(libtinfo)}$"
+        ):
+            self.select(v051)
+
     def test_requires_the_menu_scripts(self) -> None:
         # They are the only way the database sets MiSTer.ini's main= line.
         for path in sorted(self.generator.MENU_SCRIPTS):
