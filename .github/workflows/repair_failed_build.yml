@@ -68,11 +68,12 @@ jobs:
       - name: Ask Claude for a fix
         id: claude
         if: steps.guard.outputs.proceed == 'true'
-        # Pinned to v1.0.217. v1.0.218 ships Claude Code 2.1.265, whose
-        # installer reports success but leaves no launcher on ubuntu-latest,
-        # so every run fails before Claude starts. Return to @v1 once
-        # anthropics/claude-code-action#1817 is fixed.
-        uses: anthropics/claude-code-action@9c5ddab2e6d17b83ea679153b31f1d5f023cf636 # v1.0.217
+        # Keep @v1 and the `opus` alias unpinned. Each action release installs
+        # its own Claude Code, which resolves the alias to the newest Opus it
+        # supports, so the two always match. A pinned model ID can need a newer
+        # Claude Code than a pinned action installs, and then the API refuses
+        # every run before Claude starts.
+        uses: anthropics/claude-code-action@v1
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
@@ -90,7 +91,7 @@ jobs:
               }
             }
           claude_args: |
-            --model claude-opus-5-5
+            --model opus
             --effort xhigh
             --allowedTools Read,Edit,Write,Bash,Grep,Glob,WebFetch,WebSearch
           prompt: |
@@ -212,6 +213,23 @@ jobs:
             merely had an upstream release since the last publish will look
             like your regression. Report in the pull request that you ran this
             and what moved. Never touch the db or db-releases branches.
+
+      - name: Show why Claude did not start
+        if: failure() && steps.claude.outcome == 'failure'
+        env:
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # The action hides Claude's output because it can contain secrets. A
+          # run that cost nothing never reached the model, so its result is only
+          # the API error, such as an outdated version, a refused login or a
+          # usage limit, and is safe to print.
+          [ -s "$EXECUTION_FILE" ] || exit 0
+          jq -r '.[] | select(.type == "result" and .total_cost_usd == 0)
+            | "::error::Claude did not start: \(.result // "no error text" | gsub("\\s+"; " "))"' \
+            "$EXECUTION_FILE"
 
       - name: Label and verify the repair pull request
         if: steps.guard.outputs.proceed == 'true'
@@ -356,11 +374,8 @@ jobs:
 
       - name: Apply the reviewed decision
         id: claude
-        # Pinned to v1.0.217. v1.0.218 ships Claude Code 2.1.265, whose
-        # installer reports success but leaves no launcher on ubuntu-latest,
-        # so every run fails before Claude starts. Return to @v1 once
-        # anthropics/claude-code-action#1817 is fixed.
-        uses: anthropics/claude-code-action@9c5ddab2e6d17b83ea679153b31f1d5f023cf636 # v1.0.217
+        # Unpinned on purpose, like the `opus` alias below: see the repair job.
+        uses: anthropics/claude-code-action@v1
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
@@ -377,7 +392,7 @@ jobs:
               }
             }
           claude_args: |
-            --model claude-opus-5-5
+            --model opus
             --effort xhigh
             --allowedTools Read,Edit,Write,Bash,Grep,Glob,WebFetch,WebSearch
           prompt: |
@@ -407,6 +422,26 @@ jobs:
             `python3 -m unittest discover -s .github -p "test_*.py"`, then
             commit and push the result to the existing branch. Comment on the
             pull request with what you changed and verified.
+
+            The action denies python3 and shells on pull requests that a bot
+            opened. If it denies you those two checks, do not look for a way
+            around it: commit and push without them, and say so in your comment.
+            The workflow then runs both in a verification build and posts the
+            result on the pull request.
+
+      - name: Show why Claude did not start
+        if: failure() && steps.claude.outcome == 'failure'
+        env:
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # Safe to print only when the run cost nothing: see the repair job.
+          [ -s "$EXECUTION_FILE" ] || exit 0
+          jq -r '.[] | select(.type == "result" and .total_cost_usd == 0)
+            | "::error::Claude did not start: \(.result // "no error text" | gsub("\\s+"; " "))"' \
+            "$EXECUTION_FILE"
 
       - name: Verify the continued repair
         env:
