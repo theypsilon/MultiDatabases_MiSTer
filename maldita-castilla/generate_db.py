@@ -55,6 +55,19 @@ MAX_ARCHIVE_FILES = 256
 MAX_UNCOMPRESSED_SIZE = 256_000_000
 MAX_MEMBER_SIZE = 128_000_000
 
+# Upstream v0.5.0 and v0.5.1 (2026-12-18) stop this generator on purpose, and
+# the build stays red until a human reviews them. They swap the renderer this
+# contract was reviewed for: the port's own fabric core and FPGA blitter
+# (gmloader.json "blitter": 2) give way to the third-party Pinedra GPU OpenGL
+# ES 2.0 core (catallo/pinedra-gpu; GPL 3 core, LGPL 3 driver) drawn through a
+# rebuilt Mesa with its pinedra Gallium driver ("blitter": 0). With the old
+# Mesa went mesa/libtinfo.so.6, which only its swrast_dri.so linked, and the
+# ES2 core has no write-combining window, so no mem_wc module ships either. Each
+# of those three changes fails the release on its own (see the test). Review
+# has to either accept the new runtime as this entry's contract or pin the
+# entry to v0.4.2, the last release that satisfies the one below; the gates
+# must not be loosened to let v0.5.x through unreviewed.
+
 # Upstream v0.4.1 (2026-09-28) moved the port onto the shared mister-hybrid
 # platform. MiSTer.ini's main= target is games/gmloader/platform/MiSTer_hybrid,
 # which starts the engine launcher named in the hybrid.d/ registry entry next to
