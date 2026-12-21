@@ -55,6 +55,17 @@ MAX_ARCHIVE_FILES = 256
 MAX_UNCOMPRESSED_SIZE = 256_000_000
 MAX_MEMBER_SIZE = 128_000_000
 
+# Upstream v0.5.0 replaced its own FPGA blitter core with Pinedra GPU's OpenGL
+# ES 2.0 profile core, renamed "Maldita Castilla" (upstream
+# release/pinedra-es2/SOURCE.txt), and the engine now draws through EGL and
+# Mesa's pinedra Gallium driver in games/gmloader/mesa/. Every installed path
+# stayed the same. What left the bundle: mesa/libtinfo.so.6 (the old static-LLVM
+# swrast needed it) and platform/mem_wc/ (no write-combining window on this
+# core). The Downloader removes both, and the older dated fabric RBF, from
+# installs it made. v0.5.1 added Pinedra's SDL2 (mesa/libSDL2-2.0.so.0): the
+# pads reach the game only through it. Pinedra GPU is GPL 3 (core) / LGPL 3 (driver); its
+# licences and source note ship in games/gmloader/pinedra-gpu/.
+#
 # Upstream v0.4.1 (2026-09-28) moved the port onto the shared mister-hybrid
 # platform. MiSTer.ini's main= target is games/gmloader/platform/MiSTer_hybrid,
 # which starts the engine launcher named in the hybrid.d/ registry entry next to
@@ -108,12 +119,29 @@ ENGINE = "games/gmloader/gmloader"
 WRAPPER = "games/gmloader/platform/MiSTer_hybrid"
 # The hook reads <its own folder>/hybrid.d/<CONF_STR core name>.conf.
 REGISTRY = "games/gmloader/platform/hybrid.d/Maldita Castilla.conf"
+# The platform profile the registry entry names: the ES2 core's.
+REGISTRY_PROFILE = "pinedra-es2"
 # Upstream's Cores-browser entry; it only loads the dated core by prefix.
 CORE_MGL = "_Other/Maldita Castilla.mgl"
 # Linked into every platform v0.4+ hook build; a stock Main_MiSTer or a v0.3
 # hook (which reads /media/fat/linux/hybrid.d) lacks it.
 WRAPPER_MARKER = b"MiSTer_hybrid registry: <binary dir>/hybrid.d"
 CONFIG = "games/gmloader/gmloader.json"
+# The GL driver must be Pinedra's (a stock Mesa draws with softpipe into a buffer
+# nothing scans out) and the engine must have the EGL present path.
+GL_DRIVER = "games/gmloader/mesa/swrast_dri.so"
+GL_DRIVER_MARKER = b"Pinedra GPU ES2"
+# MiSTer's main grabs every pad and hands it to the core; only Pinedra's SDL reads
+# it back ("MiSTer gamepad"). Upstream v0.5.0 lacked it and the game got no input.
+SDL = "games/gmloader/mesa/libSDL2-2.0.so.0"
+SDL_MARKER = b"MiSTer gamepad"
+ENGINE_MARKER = b"EGL renderer: %s"
+PINEDRA_FILES = (
+    "games/gmloader/pinedra-gpu/COPYING",
+    "games/gmloader/pinedra-gpu/COPYING.LESSER",
+    "games/gmloader/pinedra-gpu/SDL2-LICENSE.txt",
+    "games/gmloader/pinedra-gpu/SOURCE.txt",
+)
 APK = "games/gmloader/mygame.apk"
 GAME_DATA = "games/gmloader/saves/game.droid"
 LICENCE = "games/gmloader/LICENSE.malditacastilla.txt"
@@ -142,8 +170,9 @@ REQUIRED = frozenset(
         "games/gmloader/mesa/libGLESv2.so.2",
         "games/gmloader/mesa/libdrm.so.2",
         "games/gmloader/mesa/libglapi.so.0",
-        "games/gmloader/mesa/libtinfo.so.6",
-        "games/gmloader/mesa/swrast_dri.so",
+        GL_DRIVER,
+        SDL,
+        *PINEDRA_FILES,
     }
 )
 
@@ -369,6 +398,16 @@ def _validate_registry(member: ArchiveMember) -> None:
             f"{REGISTRY} does not start /media/fat/{ENGINE_LAUNCHER}: "
             + (", ".join(launchers) or "no launcher=")
         )
+    profiles = [
+        line.split("=", 1)[1].strip()
+        for line in text.splitlines()
+        if line.strip().startswith("profile=")
+    ]
+    if profiles != [REGISTRY_PROFILE]:
+        raise RuntimeError(
+            f"{REGISTRY} is not for the {REGISTRY_PROFILE} core: "
+            + (", ".join(profiles) or "no profile=")
+        )
 
 
 def _validate_mgl(member: ArchiveMember) -> None:
@@ -387,14 +426,14 @@ def _validate_config(member: ArchiveMember) -> None:
     required = {
         "save_dir": "saves",
         "apk_path": "mygame.apk",
-        "blitter": 2,
+        "blitter": 0,
         "force_platform": "os_android",
     }
     if not isinstance(config, dict) or any(
         config.get(key) != value for key, value in required.items()
     ):
         raise RuntimeError(
-            f"{CONFIG} no longer points at the bundled game and FPGA blitter"
+            f"{CONFIG} no longer points at the bundled game with GL drawing (blitter 0)"
         )
 
 
@@ -517,13 +556,11 @@ def selected_files(
             "Maldita Castilla ZIP is missing required files: " + ", ".join(missing)
         )
 
+    # Optional since v0.5.0: the ES2 core has no write-combining window, so its
+    # bundle carries no mem_wc module. Any that ships is still validated below.
     modules = sorted(
         path for path in installable if MODULE_PATTERN.fullmatch(path)
     )
-    if not modules:
-        raise RuntimeError(
-            "Maldita Castilla ZIP has no mem_wc-<kernel>.ko performance module"
-        )
 
     core = installable[cores[0]]
     if not 1_000_000 <= len(core.data) <= 16_000_000:
@@ -574,6 +611,12 @@ def selected_files(
         _validate_glibc_ceiling(path, installable[path].data)
     if WRAPPER_MARKER not in installable[WRAPPER].data:
         raise RuntimeError(f"{WRAPPER} is not the mister-hybrid main= hook build")
+    if ENGINE_MARKER not in installable[ENGINE].data:
+        raise RuntimeError(f"{ENGINE} has no EGL present path")
+    if GL_DRIVER_MARKER not in installable[GL_DRIVER].data:
+        raise RuntimeError(f"{GL_DRIVER} is not Mesa with the pinedra driver")
+    if SDL_MARKER not in installable[SDL].data:
+        raise RuntimeError(f"{SDL} is not Pinedra's SDL2 (no MiSTer gamepad)")
     _validate_registry(installable[REGISTRY])
     if CORE_MGL in installable:
         _validate_mgl(installable[CORE_MGL])

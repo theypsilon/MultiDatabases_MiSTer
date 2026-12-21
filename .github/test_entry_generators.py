@@ -1175,6 +1175,7 @@ class MalditaCastillaGeneratorTests(unittest.TestCase):
         b"\x7fELF\x01\x01\x01" + bytes(9) + b"\x02\x00\x28\x00" + bytes(32)
     )
     ARM_BINARY = ARM_ELF + bytes(600_000) + b"GLIBC_2.29\0"
+    ENGINE_BINARY = ARM_BINARY + b"EGL renderer: %s\n\0"
 
     def member(self, path: str, data: bytes = b"data"):
         return self.generator.ArchiveMember(
@@ -1229,21 +1230,20 @@ class MalditaCastillaGeneratorTests(unittest.TestCase):
                 b'KERNEL="$(uname -r)"\n'
                 b'MODULE="mem_wc-$KERNEL.ko"\n'
             ),
-            "games/gmloader/platform/mem_wc/mem_wc-5.15.1-MiSTer.ko": self.ARM_ELF,
             "games/gmloader/platform/ini_main.sh": b"# shellcheck shell=sh\n",
-            generator.ENGINE: self.ARM_BINARY,
+            generator.ENGINE: self.ENGINE_BINARY,
             generator.WRAPPER: self.ARM_BINARY + generator.WRAPPER_MARKER,
             generator.REGISTRY: (
                 b"launcher=/media/fat/games/gmloader/launch.sh\n"
                 b"log=/media/fat/logs/MalditaCastilla/launch.log\n"
                 b"noengine=/media/fat/games/gmloader/NOENGINE\n"
-                b"profile=gm-fabric\n"
+                b"profile=pinedra-es2\n"
             ),
             generator.CONFIG: json.dumps(
                 {
                     "save_dir": "saves",
                     "apk_path": "mygame.apk",
-                    "blitter": 2,
+                    "blitter": 0,
                     "force_platform": "os_android",
                 }
             ).encode(),
@@ -1261,8 +1261,12 @@ class MalditaCastillaGeneratorTests(unittest.TestCase):
             "games/gmloader/mesa/libGLESv2.so.2": gles,
             "games/gmloader/mesa/libdrm.so.2": self.ARM_ELF,
             "games/gmloader/mesa/libglapi.so.0": self.ARM_ELF,
-            "games/gmloader/mesa/libtinfo.so.6": self.ARM_ELF,
-            "games/gmloader/mesa/swrast_dri.so": self.ARM_ELF,
+            generator.GL_DRIVER: self.ARM_ELF + b"Pinedra GPU ES2\0",
+            "games/gmloader/pinedra-gpu/COPYING": b"GNU GENERAL PUBLIC LICENSE\n",
+            "games/gmloader/pinedra-gpu/COPYING.LESSER": b"GNU LESSER GENERAL PUBLIC LICENSE\n",
+            "games/gmloader/pinedra-gpu/SDL2-LICENSE.txt": b"zlib licence\n",
+            generator.SDL: self.ARM_ELF + b"MiSTer gamepad\0",
+            "games/gmloader/pinedra-gpu/SOURCE.txt": b"pinedra-gpu @ 7631283\n",
         }
         return [self.member(path, data) for path, data in contents.items()] + list(
             extra
@@ -1298,7 +1302,7 @@ class MalditaCastillaGeneratorTests(unittest.TestCase):
             member.path for member in members if member.path != "README.md"
         )
         self.assertEqual(expected, [path for path, _ in selected])
-        self.assertEqual(27, len(selected))
+        self.assertEqual(30, len(selected))
         self.assertEqual(
             sorted(self.generator.MENU_SCRIPTS),
             [path for path, _ in selected if path.startswith("Scripts/")],
@@ -1429,11 +1433,61 @@ class MalditaCastillaGeneratorTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "main= hook build"):
             self.select(members)
 
+    def test_accepts_a_leftover_mem_wc_module(self) -> None:
+        # Optional since v0.5.0; one that ships is still an ARM ELF installed
+        # with a reboot.
+        path = "games/gmloader/platform/mem_wc/mem_wc-5.15.1-MiSTer.ko"
+        selected = dict(self.select(self.release_members(self.member(path, self.ARM_ELF))))
+        self.assertIn(path, selected)
+
+    def test_rejects_the_fabric_runtime(self) -> None:
+        # Upstream v0.4.x: the stock Mesa swrast, blitter 2, the gm-fabric entry.
+        generator = self.generator
+        cases = (
+            (generator.GL_DRIVER, self.ARM_ELF, "pinedra driver"),
+            (generator.SDL, self.ARM_ELF, "MiSTer gamepad"),
+            (generator.ENGINE, self.ARM_BINARY, "EGL present"),
+            (
+                generator.CONFIG,
+                json.dumps(
+                    {
+                        "save_dir": "saves",
+                        "apk_path": "mygame.apk",
+                        "blitter": 2,
+                        "force_platform": "os_android",
+                    }
+                ).encode(),
+                "blitter 0",
+            ),
+            (
+                generator.REGISTRY,
+                b"launcher=/media/fat/games/gmloader/launch.sh\n"
+                b"profile=gm-fabric\n",
+                "pinedra-es2",
+            ),
+        )
+        for path, data, message in cases:
+            with self.subTest(path=path):
+                members = self.replace(self.release_members(), path, data)
+                with self.assertRaisesRegex(RuntimeError, message):
+                    self.select(members)
+
+    def test_requires_pinedra_gpu_licences(self) -> None:
+        for path in self.generator.PINEDRA_FILES:
+            with self.subTest(path=path):
+                members = [
+                    member
+                    for member in self.release_members()
+                    if member.path != path
+                ]
+                with self.assertRaisesRegex(RuntimeError, "missing required"):
+                    self.select(members)
+
     def test_rejects_a_registry_entry_for_another_launcher(self) -> None:
         members = self.replace(
             self.release_members(),
             self.generator.REGISTRY,
-            b"launcher=/media/fat/games/gmloader/other.sh\n",
+            b"launcher=/media/fat/games/gmloader/other.sh\nprofile=pinedra-es2\n",
         )
         with self.assertRaisesRegex(RuntimeError, "does not start"):
             self.select(members)
