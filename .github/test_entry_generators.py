@@ -2940,13 +2940,13 @@ class DistributionMisterPinnedLinuxGeneratorTests(unittest.TestCase):
         cls.generator = load_generator("distribution-mister-pinned-linux")
 
     PINNED_LINUX = {
-        "hash": "7cec2206e2a1133aa307c541219aa08f",
-        "size": 126_546_478,
+        "hash": "1f7bf2a4ae7bfed1b51085efa8bf784e",
+        "size": 135_177_725,
         "url": (
             "https://github.com/MiSTer-devel/Distribution_MiSTer/releases/"
-            "download/all_releases/linux_release_20260912.7z"
+            "download/all_releases/linux_release_20261203.7z"
         ),
-        "version": "260912",
+        "version": "261203",
     }
 
     def upstream_database(self) -> dict:

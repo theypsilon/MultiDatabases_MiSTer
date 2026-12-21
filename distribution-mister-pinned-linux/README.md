@@ -10,7 +10,7 @@
   `https://raw.githubusercontent.com/theypsilon/MultiDatabases_MiSTer/db/stale-distribution-mister/db.json.zip`
 
 This database is a clone of the official MiSTer distribution with one
-difference: its Linux system stays on the `linux_release_20260912` image from
+difference: its Linux system stays on the `linux_release_20261203` image from
 the official distribution's `all_releases` assets. Cores,
 the MiSTer main binary, `menu.rbf`, cheats, filters, palettes and every other
 file keep tracking the official distribution. It is meant for setups that need
@@ -23,10 +23,10 @@ the reviewed release:
 
 ```json
 {
-  "hash": "7cec2206e2a1133aa307c541219aa08f",
-  "size": 126546478,
-  "url": "https://github.com/MiSTer-devel/Distribution_MiSTer/releases/download/all_releases/linux_release_20260912.7z",
-  "version": "260912"
+  "hash": "1f7bf2a4ae7bfed1b51085efa8bf784e",
+  "size": 135177725,
+  "url": "https://github.com/MiSTer-devel/Distribution_MiSTer/releases/download/all_releases/linux_release_20261203.7z",
+  "version": "261203"
 }
 ```
 

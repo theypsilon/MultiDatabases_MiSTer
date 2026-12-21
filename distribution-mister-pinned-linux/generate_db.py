@@ -36,14 +36,14 @@ UPSTREAM_DATABASE_URL = (
 # as versioned assets under Distribution's all_releases tag. The hash and size
 # were verified against this exact asset when the pin was reviewed.
 LINUX_REPOSITORY = "MiSTer-devel/Distribution_MiSTer"
-LINUX_RELEASE = "linux_release_20260912"
+LINUX_RELEASE = "linux_release_20261203"
 LINUX_URL = (
     f"https://github.com/{LINUX_REPOSITORY}/releases/download/all_releases/"
     f"{LINUX_RELEASE}.7z"
 )
 LINUX_DESCRIPTION: Mapping[str, Any] = {
-    "hash": "7cec2206e2a1133aa307c541219aa08f",
-    "size": 126_546_478,
+    "hash": "1f7bf2a4ae7bfed1b51085efa8bf784e",
+    "size": 135_177_725,
     "url": LINUX_URL,
     # Downloader compares this with /MiSTer.version; Distribution derives it
     # from the release date the same way.
