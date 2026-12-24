@@ -39,6 +39,43 @@ def load_generator(folder: str) -> ModuleType:
     return module
 
 
+class RetroTVTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.generator = load_generator("retrotv")
+
+    def installer(self, extra=None, missing=None, target="_Other/.retrotv/RetroTV"):
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w") as archive:
+            archive.writestr("install.py", b"offline")
+            for path in self.generator.REQUIRED - {missing}:
+                data = b"fixture"
+                if path.endswith(".mgl"):
+                    data = f"<mgl><rbf>{target}</rbf><setname>RetroTV</setname></mgl>".encode()
+                archive.writestr("payload/" + path, data)
+            if extra:
+                archive.writestr("payload/" + extra, b"extra")
+        return stream.getvalue()
+
+    def test_maps_payload_only(self):
+        paths = dict(self.generator.select_payload(self.installer()))
+        self.assertEqual(set(paths), self.generator.REQUIRED)
+        self.assertEqual(paths["MiSTer_RetroTV"].archive_path, "payload/MiSTer_RetroTV")
+
+    def test_rejects_unexpected_layout(self):
+        for options in ({"extra": "linux/controller"}, {"extra": "MiSTer.ini"},
+                        {"missing": "MiSTer_RetroTV"}, {"target": "other"}):
+            with self.subTest(options=options), self.assertRaises(RuntimeError):
+                self.generator.select_payload(self.installer(**options))
+
+    def test_rejects_changed_release(self):
+        asset = {"name": "RetroTV-v0.2.0-mister.zip", "browser_download_url":
+                 "https://github.com/datagod/RetroTV/releases/latest/download/RetroTV-v0.2.0-mister.zip"}
+        for assets in ([], [asset], [asset, asset]):
+            with self.assertRaises(RuntimeError):
+                self.generator.release_archive({"tag_name": "retrotv-v0.2.0", "assets": assets})
+
+
 class ThreeSArmMappingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
