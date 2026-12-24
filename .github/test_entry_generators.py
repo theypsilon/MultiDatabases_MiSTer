@@ -73,7 +73,7 @@ class RetroTVTests(unittest.TestCase):
                  "https://github.com/datagod/RetroTV/releases/latest/download/RetroTV-v0.2.0-mister.zip"}
         for assets in ([], [asset], [asset, asset]):
             with self.assertRaises(RuntimeError):
-                self.generator.release_archive({"tag_name": "v0.2.0", "assets": assets})
+                self.generator.release_archive({"tag_name": "retrotv-v0.2.0", "assets": assets})
 
 
 class ThreeSArmMappingTests(unittest.TestCase):

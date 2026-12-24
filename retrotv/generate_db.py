@@ -58,9 +58,10 @@ def select_payload(data):
 
 def release_archive(release):
     tag = release.get("tag_name", "")
-    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
+    if not re.fullmatch(r"retrotv-v[0-9]+\.[0-9]+\.[0-9]+", tag):
         raise RuntimeError(f"Unexpected RetroTV release tag: {tag}")
-    name = f"RetroTV-{tag}-mister.zip"
+    version = tag.removeprefix("retrotv-")
+    name = f"RetroTV-{version}-mister.zip"
     assets = [a for a in release["assets"] if a["name"].lower().endswith("-mister.zip")]
     if len(assets) != 1 or assets[0]["name"] != name:
         raise RuntimeError(f"Expected exactly one RetroTV installer named {name}")
@@ -68,7 +69,7 @@ def release_archive(release):
     if url != f"https://github.com/{UPSTREAM}/releases/download/{tag}/{name}":
         raise RuntimeError("Unexpected RetroTV release URL")
     data = http_get_bytes(url)
-    return SelectiveArchive(FOLDER, url, data, select_payload(data), f"RetroTV {tag}")
+    return SelectiveArchive(FOLDER, url, data, select_payload(data), f"RetroTV {version}")
 
 
 def main():
